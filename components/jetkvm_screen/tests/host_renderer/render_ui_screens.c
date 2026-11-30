@@ -13,6 +13,7 @@
 #include "jetkvm_screen_fit.h"
 #include "jetkvm_screen_home_address.h"
 #include "jetkvm_screen_regulatory.h"
+#include "jetkvm_screen_access_point.h"
 #include "jetkvm_screen_tailscale_only.h"
 #include "jetkvm_screen_usb_debugging.h"
 #include "fonts.h"
@@ -25,37 +26,10 @@
 /* The bottom button at 0 degrees: Down, and Scroll on a page of text. */
 #define BUTTON_DOWN 1U
 
-static void add_representative_wifi_status(void)
-{
-    lv_obj_add_flag(objects.home_info_ipv6_addr, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_add_flag(objects.home_info_mac_addr, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_t *row = lv_obj_create(lv_obj_get_parent(objects.home_info_mac_addr));
-    lv_obj_remove_style_all(row);
-    lv_obj_set_size(row, LV_PCT(98), 17);
-    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER,
-                          LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_column(row, 6, LV_PART_MAIN);
-
-    lv_obj_t *signal = lv_label_create(row);
-    lv_obj_set_style_text_font(signal, &lv_font_montserrat_14, LV_PART_MAIN);
-    lv_obj_set_style_text_color(signal, lv_color_hex(0x22c55e), LV_PART_MAIN);
-    lv_label_set_text(signal, LV_SYMBOL_WIFI);
-
-    lv_obj_t *ssid = lv_label_create(row);
-    lv_obj_set_width(ssid, 0);
-    lv_obj_set_height(ssid, 17);
-    lv_obj_set_flex_grow(ssid, 1);
-    lv_label_set_long_mode(ssid, LV_LABEL_LONG_DOT);
-    lv_obj_set_style_text_font(ssid, &ui_font_font_book16, LV_PART_MAIN);
-    lv_obj_set_style_text_color(ssid, lv_color_hex(0xffffff), LV_PART_MAIN);
-    lv_label_set_text(ssid, "JetKVM-Lab-5G");
-}
-
 static void set_representative_text(void)
 {
     jetkvm_screen_home_address_set("192.168.0.105");
-    add_representative_wifi_status();
+    (void)host_ui_wifi_row("JetKVM-Lab-5G", 0x22c55e);
     lv_label_set_text(objects.usb_status_label, "Connected");
     lv_label_set_text(objects.hdmi_status_label, "Connected");
     lv_label_set_text(objects.system_version, "ESP-IDF 6.0.2");
@@ -232,6 +206,22 @@ int main(int argc, char **argv)
             return 1;
         }
     }
+
+    /* Access point mode: the menu entry below Regulatory (two taps down) in
+     * both states. */
+    lv_obj_t *access_point_entry = jetkvm_screen_access_point_entry();
+    loadScreen(SCREEN_ID_MENU_SCREEN);
+    host_ui_tap(BUTTON_DOWN);
+    host_ui_tap(BUTTON_DOWN);
+    if (!lv_obj_has_state(access_point_entry, LV_STATE_FOCUSED) ||
+        render_active(argv[1], SCREEN_ID_MENU_SCREEN, "menu-access-point-off") != 0) {
+        return 1;
+    }
+    if (!jetkvm_screen_access_point_apply(true, NULL) ||
+        render_active(argv[1], SCREEN_ID_MENU_SCREEN, "menu-access-point-on") != 0) {
+        return 1;
+    }
+    (void)jetkvm_screen_access_point_apply(false, NULL);
 #else
     /* The Ethernet board has no Regulatory entry and no such page: the menu
      * holds Advanced, Status and About, in that order, beside the hidden
@@ -279,6 +269,35 @@ int main(int argc, char **argv)
             return 1;
         }
     }
+
+#if JETKVM_BOARD_WIFI
+    /* Access point mode. While the access point starts, the no-network
+     * screen says so (jetkvm_screen.c sets these two texts). Once it runs,
+     * the home screen names the mode in its header and shows the address,
+     * the name in the Wi-Fi row and the password in the row below, here with
+     * a device joined and with the strip at each canvas edge. */
+    jetkvm_screen_buttons_set_rotation(0);
+    lv_label_set_text(objects.no_network_title, "Hotspot Mode");
+    lv_label_set_text(objects.home_info_ipv6_addr_1, "Starting");
+    if (render_screen(argv[1], SCREEN_ID_NO_NETWORK_SCREEN, "access-point-starting") != 0) {
+        return 1;
+    }
+    jetkvm_screen_home_address_set("192.168.4.1");
+    (void)host_ui_wifi_row("JetKVM_A1B2C3", 0x22c55e);
+    (void)jetkvm_screen_access_point_apply(true, "kq7n-x4pd-9hue");
+    loadScreen(SCREEN_ID_HOME_SCREEN);
+    for (size_t i = 0; i < sizeof(turns) / sizeof(turns[0]); ++i) {
+        char name[32];
+        snprintf(name, sizeof(name), "home-access-point-%u", (unsigned)turns[i]);
+        jetkvm_screen_buttons_set_rotation(turns[i]);
+        if (render_active(argv[1], SCREEN_ID_HOME_SCREEN, name) != 0) {
+            return 1;
+        }
+    }
+    jetkvm_screen_buttons_set_rotation(0);
+    (void)jetkvm_screen_access_point_apply(false, NULL);
+    lv_label_set_text(objects.cloud_status_label, "1 active");
+#endif
 
     printf("rendered %zu screens at %ux%u from a %ux%u LVGL canvas\n",
            sizeof(screen_names) / sizeof(screen_names[0]), (unsigned)PANEL_WIDTH,

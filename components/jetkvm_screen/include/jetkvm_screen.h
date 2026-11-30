@@ -15,6 +15,7 @@ extern "C" {
 #define JETKVM_SCREEN_MAC_CAPACITY 18U
 #define JETKVM_SCREEN_WIFI_SSID_CAPACITY 33U
 #define JETKVM_SCREEN_WIFI_SETUP_CODE_CAPACITY 8U
+#define JETKVM_SCREEN_WIFI_AP_PASSWORD_CAPACITY 16U
 /* "<reason>\n<SSID>" of a failed Wi-Fi join, with its NUL. */
 #define JETKVM_SCREEN_WIFI_FAILURE_CAPACITY 64U
 #define JETKVM_SCREEN_VERSION_CAPACITY 64U
@@ -94,6 +95,19 @@ typedef struct {
     /* Counts menu setup starts, so the screen learns that a start it asked
      * for happened even when the setup ended before a state showed it. */
     uint32_t wifi_setup_menu_starts;
+    /* Access point mode is on. Until the access point runs
+     * (wifi_ap_active) the no-network screen says that it starts. From then
+     * on the home screen shows it as it shows a joined network, with its
+     * address and its name, and with its password in one more row. The
+     * header reads "Hotspot" in the place of the cloud state and the
+     * session count, and the Wi-Fi icon is green while a device has joined
+     * (wifi_ap_stations). */
+    bool wifi_ap;
+    bool wifi_ap_active;
+    uint8_t wifi_ap_stations;
+    char wifi_ap_ssid[JETKVM_SCREEN_WIFI_SSID_CAPACITY];
+    char wifi_ap_password[JETKVM_SCREEN_WIFI_AP_PASSWORD_CAPACITY];
+    char wifi_ap_address[JETKVM_SCREEN_IPV4_CAPACITY];
 
     jetkvm_screen_cloud_state_t cloud_state;
     uint32_t active_sessions;
@@ -217,6 +231,15 @@ esp_err_t jetkvm_screen_get_stats(jetkvm_screen_stats_t *stats);
  */
 typedef const char *(*jetkvm_screen_wifi_setup_handler_t)(bool start);
 void jetkvm_screen_set_wifi_setup_handler(jetkvm_screen_wifi_setup_handler_t handler);
+
+/*
+ * Wi-Fi board: Menu > Hotspot Mode turns access point mode on (enable=true)
+ * or off. The handler runs on the screen task, must not block, and returns
+ * NULL or an error message.
+ */
+typedef const char *(*jetkvm_screen_wifi_access_point_handler_t)(bool enable);
+void jetkvm_screen_set_wifi_access_point_handler(
+    jetkvm_screen_wifi_access_point_handler_t handler);
 
 #ifdef __cplusplus
 }

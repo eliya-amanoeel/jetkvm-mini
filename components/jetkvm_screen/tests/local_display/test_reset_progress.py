@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Exercise the production reset-page gate and completion versus queued AUTO."""
+"""Exercise the production reset-page gate, completion versus queued AUTO, and
+the home screen of access point mode."""
 from pathlib import Path
 import subprocess
 import tempfile
@@ -15,11 +16,13 @@ prefix=r'''
 typedef enum { JETKVM_SCREEN_PAGE_AUTO, JETKVM_SCREEN_PAGE_BOOT,
  JETKVM_SCREEN_PAGE_NO_NETWORK, JETKVM_SCREEN_PAGE_HOME,
  JETKVM_SCREEN_PAGE_MENU, JETKVM_SCREEN_PAGE_REBOOTING } jetkvm_screen_page_t;
+#define JETKVM_BOARD_WIFI 1
 enum ScreensEnum { SCREEN_ID_BOOT_SCREEN=JETKVM_SCREEN_PAGE_BOOT,
  SCREEN_ID_REBOOTING_SCREEN=JETKVM_SCREEN_PAGE_REBOOTING };
-typedef struct { jetkvm_screen_page_t page;bool network_connected;bool wifi_setup_menu; } jetkvm_screen_state_t;
+typedef struct { jetkvm_screen_page_t page;bool network_connected;bool wifi_setup_menu;bool wifi_ap;bool wifi_ap_active; } jetkvm_screen_state_t;
 static struct { int reboot_in_progress_label; } objects;
 static bool s_wifi_setup_requested;
+static bool s_wifi_access_point_turned_on;
 static bool pending, failed;
 static jetkvm_screen_page_t current;
 static char label[128]="Original reboot label";
@@ -50,7 +53,42 @@ int main(void) {
  current=JETKVM_SCREEN_PAGE_MENU;apply_page(&setup);assert(current==JETKVM_SCREEN_PAGE_MENU);
  current=JETKVM_SCREEN_PAGE_REBOOTING;assert(!apply_reset_status());
  assert(current==JETKVM_SCREEN_PAGE_REBOOTING); /* ordinary reboot unchanged */
- puts("Reset display: first-frame priority, error without network updates, completion/AUTO ordering: PASS");
+ /* Access point mode: the no-network screen until the access point runs,
+  * then the home screen, as with a joined network. */
+ const jetkvm_screen_state_t starting={.page=JETKVM_SCREEN_PAGE_AUTO,.wifi_ap=true};
+ const jetkvm_screen_state_t runs={.page=JETKVM_SCREEN_PAGE_AUTO,.wifi_ap=true,.wifi_ap_active=true};
+ current=JETKVM_SCREEN_PAGE_HOME;apply_page(&starting);
+ assert(current==JETKVM_SCREEN_PAGE_NO_NETWORK);
+ apply_page(&runs);assert(current==JETKVM_SCREEN_PAGE_HOME);
+ /* The station still has its address when the mode turns on: the screen
+  * says that the hotspot starts, and does not show the network it leaves. */
+ const jetkvm_screen_state_t leaving={.page=JETKVM_SCREEN_PAGE_AUTO,.wifi_ap=true,.network_connected=true};
+ current=JETKVM_SCREEN_PAGE_HOME;apply_page(&leaving);
+ assert(current==JETKVM_SCREEN_PAGE_NO_NETWORK);
+ current=JETKVM_SCREEN_PAGE_MENU;s_wifi_access_point_turned_on=true;apply_page(&leaving);
+ assert(current==JETKVM_SCREEN_PAGE_NO_NETWORK);
+ apply_page(&runs);assert(current==JETKVM_SCREEN_PAGE_HOME);
+ /* A running access point that is not wanted any more is no network. */
+ const jetkvm_screen_state_t left_over={.page=JETKVM_SCREEN_PAGE_AUTO,.wifi_ap_active=true};
+ apply_page(&left_over);assert(current==JETKVM_SCREEN_PAGE_NO_NETWORK);
+ /* A menu page stays, except when the mode turned on with this state: the
+  * menu that turned it on gives way to the home screen of the state. */
+ current=JETKVM_SCREEN_PAGE_MENU;apply_page(&runs);assert(current==JETKVM_SCREEN_PAGE_MENU);
+ s_wifi_access_point_turned_on=true;apply_page(&starting);
+ assert(current==JETKVM_SCREEN_PAGE_NO_NETWORK&&!s_wifi_access_point_turned_on);
+ current=JETKVM_SCREEN_PAGE_MENU;s_wifi_access_point_turned_on=true;apply_page(&runs);
+ assert(current==JETKVM_SCREEN_PAGE_HOME);
+ /* Setup from the menu takes the screen from the mode. */
+ const jetkvm_screen_state_t runs_setup={.page=JETKVM_SCREEN_PAGE_AUTO,.wifi_ap=true,.wifi_ap_active=true,.wifi_setup_menu=true};
+ apply_page(&runs_setup);assert(current==JETKVM_SCREEN_PAGE_NO_NETWORK);
+ /* A turn-on that a state without the mode followed does not move a later
+  * menu page. */
+ s_wifi_access_point_turned_on=true;apply_page(&setup);
+ current=JETKVM_SCREEN_PAGE_MENU;apply_page(&runs);assert(current==JETKVM_SCREEN_PAGE_MENU);
+ /* A reset in progress keeps its page. */
+ pending=true;current=JETKVM_SCREEN_PAGE_HOME;apply_page(&runs);
+ assert(current==JETKVM_SCREEN_PAGE_REBOOTING);pending=false;
+ puts("Reset display: first-frame priority, error without network updates, completion/AUTO ordering; access point mode on the home screen: PASS");
 }
 '''
 # The initial reset gate runs before the first refresh and READY acknowledgement.

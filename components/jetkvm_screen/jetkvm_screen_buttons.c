@@ -14,6 +14,7 @@
 #include "jetkvm_screen_home_address.h"
 #include "jetkvm_screen_orientation.h"
 #include "jetkvm_screen_regulatory.h"
+#include "jetkvm_screen_access_point.h"
 #include "jetkvm_screen_tailscale_only.h"
 #include "local_display_settings.h"
 #include "ui/actions.h"
@@ -130,7 +131,7 @@ typedef struct {
 } strip_part_t;
 static strip_part_t parts[8];
 static unsigned part_count;
-static lv_obj_t *items[5];
+static lv_obj_t *items[6];
 /* A confirmation button accepted with the menu hold (CLICKED) instead of
  * its own countdown. */
 static lv_obj_t *hold_accept;
@@ -323,10 +324,12 @@ static void changed(lv_event_t *event)
     item_count = selection = 0;
     hold_accept = NULL;
     if (screen == objects.menu_screen) {
-        /* In the order of jetkvm_screen_regulatory_init(). */
+        /* In the order of jetkvm_screen_regulatory_init() and
+         * jetkvm_screen_access_point_init(). */
 #if JETKVM_BOARD_WIFI
         items[item_count++] = objects.menu_btn_network; /* Set up Wi-Fi */
         items[item_count++] = jetkvm_screen_regulatory_entry();
+        items[item_count++] = jetkvm_screen_access_point_entry();
 #endif
         items[item_count++] = objects.menu_btn_advanced;
         items[item_count++] = objects.menu_btn_status;
@@ -432,6 +435,7 @@ static void buttons_fit(void)
         objects.menu_btn_status,
 #if JETKVM_BOARD_WIFI
         jetkvm_screen_regulatory_entry(),
+        jetkvm_screen_access_point_entry(),
 #endif
         objects.menu_btn_network, objects.menu_btn_advanced, objects.menu_btn_about};
     lv_obj_t *advanced_items[] = {jetkvm_screen_tailscale_only_entry(),
