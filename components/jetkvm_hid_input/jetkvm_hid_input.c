@@ -8,8 +8,22 @@
 #include <limits.h>
 #include <string.h>
 
+#ifdef ESP_PLATFORM
+#include "esp_attr.h"
+#include "sdkconfig.h"
+#endif
+#ifndef EXT_RAM_BSS_ATTR
+#define EXT_RAM_BSS_ATTR
+#endif
+#ifdef CONFIG_SPIRAM
+#include "esp_heap_caps.h"
+#endif
+
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
+#ifdef CONFIG_SPIRAM
+#include "freertos/idf_additions.h"
+#endif
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
@@ -212,13 +226,13 @@ typedef struct {
 static portMUX_TYPE s_state_lock = portMUX_INITIALIZER_UNLOCKED;
 static bridge_context_t s_ctx;
 static StaticQueue_t s_queue_control;
-static uint8_t s_queue_storage[JETKVM_HID_INPUT_QUEUE_LENGTH *
-                               sizeof(input_command_t)];
+static EXT_RAM_BSS_ATTR uint8_t s_queue_storage[JETKVM_HID_INPUT_QUEUE_LENGTH *
+                                                sizeof(input_command_t)];
 static StaticQueue_t s_macro_queue_control;
-static uint8_t s_macro_queue_storage[MACRO_QUEUE_LENGTH *
-                                     sizeof(macro_command_t)];
-static macro_command_t s_incoming_macro;
-static macro_command_t s_discarded_macro;
+static EXT_RAM_BSS_ATTR uint8_t s_macro_queue_storage[MACRO_QUEUE_LENGTH *
+                                                      sizeof(macro_command_t)];
+static EXT_RAM_BSS_ATTR macro_command_t s_incoming_macro;
+static EXT_RAM_BSS_ATTR macro_command_t s_discarded_macro;
 static StaticSemaphore_t s_worker_done_storage;
 static StaticSemaphore_t s_pause_done_storage;
 static StaticSemaphore_t s_resume_done_storage;
@@ -1220,7 +1234,11 @@ static void bridge_worker(void *ctx)
     s_ctx.worker_paused = false;
     portEXIT_CRITICAL(&s_state_lock);
     xSemaphoreGive(s_ctx.worker_done);
+#ifdef CONFIG_SPIRAM
+    vTaskDeleteWithCaps(NULL);
+#else
     vTaskDelete(NULL);
+#endif
 }
 
 static void led_callback(uint8_t leds, void *ctx)
@@ -1392,9 +1410,17 @@ esp_err_t jetkvm_hid_input_init(void)
     }
 
     TaskHandle_t worker = NULL;
-    if (xTaskCreatePinnedToCore(bridge_worker, BRIDGE_TASK_NAME,
-                                BRIDGE_TASK_STACK_SIZE, NULL,
-                                BRIDGE_TASK_PRIORITY, &worker, 0) != pdPASS) {
+#ifdef CONFIG_SPIRAM
+    BaseType_t created = xTaskCreatePinnedToCoreWithCaps(
+        bridge_worker, BRIDGE_TASK_NAME, BRIDGE_TASK_STACK_SIZE, NULL,
+        BRIDGE_TASK_PRIORITY, &worker, 0,
+        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+#else
+    BaseType_t created = xTaskCreatePinnedToCore(
+        bridge_worker, BRIDGE_TASK_NAME, BRIDGE_TASK_STACK_SIZE, NULL,
+        BRIDGE_TASK_PRIORITY, &worker, 0);
+#endif
+    if (created != pdPASS) {
         jetkvm_usb_hid_set_led_callback(NULL, NULL);
         error = ESP_ERR_NO_MEM;
         goto fail;
