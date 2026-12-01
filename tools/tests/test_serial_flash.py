@@ -143,6 +143,21 @@ esac''',
         self.assertIn("ssh runner@win-pc", log)
         self.assertEqual(self.esptool(log, "Scripts")[:2], ["--port", "COM5"])
 
+    def test_the_debugger_host_writes_when_usb_and_hdmi_are_on_another_pc(self):
+        result, log = self.flash(self.bench(
+            host="JETKVM_REMOTE_HOST=user@192.168.1.135\nJETKVM_DEBUGGER_HOST=user@192.168.1.47"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("ssh user@192.168.1.47", log)
+        self.assertNotIn("ssh user@192.168.1.135", log)
+
+    def test_hosts_exported_by_another_bench_are_ignored(self):
+        self.env["JETKVM_DEBUGGER_HOST"] = "other@192.168.1.47"
+        self.env["JETKVM_COMBINED_LOAD_HOST"] = "other@192.168.1.48"
+        result, log = self.flash(self.bench())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("ssh user@192.168.1.135", log)
+        self.assertFalse(any(line.startswith("ssh other@") for line in log))
+
     def test_a_bench_without_a_host_has_no_serial_flash(self):
         result, log = self.flash(self.bench(host=""))
         self.assertEqual(result.returncode, 2)
