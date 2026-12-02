@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import http from 'node:http';
 import { test } from 'node:test';
-import { setTimeout as sleep } from 'node:timers/promises';
 import { sha256 } from '../../combined_load/runner/content.mjs';
 import { addressTowards } from '../../combined_load/runner/switches.mjs';
 import { hostAgent } from '../lib/host.mjs';
@@ -170,9 +169,42 @@ test('a disk image whose size is not a whole number of 512-byte blocks mounts, a
   assert.ok(Date.now() - startedAt <= 60_000, 'the test takes 60 seconds at most');
 });
 
+// The Mini's drives on the host as "<SCSI type>@<logical unit>": type 0 is a
+// disk drive, type 5 a CD-ROM drive.
+const UNITS = 'for d in /sys/bus/scsi/devices/*:*:*:*; do [ "$(tr -d " " < $d/vendor 2>/dev/null)" = JetKVM ] && ' +
+  'echo "$(cat $d/type)@${d##*:}"; done | sort | tr "\\n" " "; true';
+
+test('the first logical unit is the drive of the image that is mounted when USB turns on', { timeout: 300_000 }, async t => {
+  const filename = `integration-first-unit-${Date.now()}.img`;
+  const found = await bench(t, [filename]);
+  if (!found) return;
+  const { host, mini } = found;
+  const data = randomBytes(MIB);
+  await upload(mini, filename, data);
+  const hostHas = (units, what) => until(async () => (await host.exec(UNITS)).trim(), have => have === units, 45)
+    .catch(e => assert.fail(`${what} within 45 seconds: ${e.message}`));
+  const usbOffAndOn = async () => {
+    await mini.rpc('setUsbEmulationState', { enabled: false });
+    await mini.rpc('setUsbEmulationState', { enabled: true });
+    await host.inputDevices(INPUT_DEVICES, 30);
+  };
+
+  // The order is from the last time that USB turned on.
+  await usbOffAndOn();
+  await hostHas('0@1 5@0', 'with nothing mounted, the CD-ROM drive is unit 0');
+  await mini.rpc('mountWithStorage', { filename, mode: 'Disk' }, 60_000);
+  await hostReads(host, data, 'the host reads the image after the mount');
+  await usbOffAndOn();
+  await hostHas('0@0 5@1', 'with a disk image mounted, the disk drive is unit 0');
+  await hostReads(host, data, 'the host reads the image from unit 0');
+  await mini.rpc('unmountImage', {}, 60_000);
+  await usbOffAndOn();
+  await hostHas('0@1 5@0', 'after the unmount, the CD-ROM drive is unit 0 again');
+});
+
 // PREVENT MEDIUM REMOVAL (eject -i on) stands in for a disc mounted on the
-// host. Must stay the last test: it leaves the drive in CD-ROM mode.
-test('an unmount succeeds while the host holds the CD-ROM drive locked', { timeout: 300_000 }, async t => {
+// host. The drive rejects the lock.
+test('an unmount succeeds after the host has asked to lock the CD-ROM drive', { timeout: 300_000 }, async t => {
   const found = await bench(t);
   if (!found) return;
   const { host, mini, undo } = found;
@@ -185,13 +217,12 @@ test('an unmount succeeds while the host holds the CD-ROM drive locked', { timeo
   await hostGetsKey('the host gets a key before the mount');
   await mini.rpc('mountWithHTTP', { url: server.url, mode: 'CDROM' }, 60_000);
   assert.equal((await mini.rpc('getVirtualMediaState'))?.mode, 'CDROM');
-  // The host enumerates the Mini again after the mount.
-  await sleep(5000);
   const drive = (await until(
     () => host.exec(`for d in $(${drives('rom')}); do s=$(sudo -n blockdev --getsize64 "$d" 2>/dev/null) && [ "\${s:-0}" -gt 0 ] && echo "$d"; done; true`),
     out => out.trim() !== '', 45).catch(e => assert.fail(`the host has the Mini's CD-ROM drive with a medium within 45 seconds: ${e.message}`)))
     .trim().split('\n')[0];
-  await host.exec(`sudo -n eject -i on ${drive}`);
+  // eject can report the rejected lock as a failure.
+  await host.exec(`sudo -n eject -i on ${drive} 2>/dev/null; true`);
   // The drive can be gone, or another one, after the unmount.
   undo.push(() => host.exec(`sudo -n eject -i off ${drive} 2>/dev/null; true`));
 
@@ -199,8 +230,8 @@ test('an unmount succeeds while the host holds the CD-ROM drive locked', { timeo
   assert.equal(await mini.rpc('getVirtualMediaState'), null, 'nothing is mounted after the unmount');
   await host.inputDevices(INPUT_DEVICES, 15);
   await hostGetsKey('the host gets a key after the unmount');
-  // The keyboard alone does not show it: the drive's first SCSI command can
-  // get no answer after a new enumeration, and the host then has no drive.
+  // The keyboard alone does not show it: a drive whose command got no
+  // answer is gone from the host.
   await until(() => host.exec(drives('rom')), out => out.trim() !== '', 15)
     .catch(e => assert.fail(`the host has the Mini's drive again within 15 seconds: ${e.message}`));
 
