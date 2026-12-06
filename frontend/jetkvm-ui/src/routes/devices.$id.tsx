@@ -66,6 +66,7 @@ import { m } from "@localizations/messages.js";
 import notifications from "@/notifications";
 import { doRpcHidHandshake, useHidRpc } from "@hooks/useHidRpc";
 import { useHostMediaStore } from "@hooks/useHostMedia";
+import { syncMouseMode } from "@hooks/useUsbDevices";
 import useKeyboard from "@hooks/useKeyboard";
 import { registerTestHandlers, cleanupTestHooks } from "@/test/testHooks";
 import { useSignaling } from "@/webrtc/signaling";
@@ -550,6 +551,11 @@ export default function KvmIdRoute() {
     send("getStorageDownloadState", {}, (resp: JsonRpcResponse) => {
       if ("error" in resp) return;
       setStorageDownload(resp.result as StorageDownloadState);
+    });
+
+    send("getUsbDevices", {}, (resp: JsonRpcResponse) => {
+      if ("error" in resp) return;
+      syncMouseMode(resp.result as { absolute_mouse: boolean; relative_mouse: boolean });
     });
 
     console.log("Requesting network settings");

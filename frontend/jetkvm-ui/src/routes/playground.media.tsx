@@ -46,7 +46,6 @@ interface Case {
   device: Device;
   browser: Browser;
   shared: Shared;
-  turnOn?: "camera" | "microphone";
   switching?: HostMediaRow;
 }
 
@@ -60,7 +59,7 @@ const baseUsb: UsbDeviceConfig = {
   camera: true,
   microphone: true,
 };
-const factoryUsb = { relative_mouse: true, camera: false, microphone: false };
+const factoryUsb = { camera: false, microphone: false };
 
 function define(
   id: string,
@@ -70,14 +69,12 @@ function define(
     device?: Partial<Omit<Device, "usb">>;
     browser?: Partial<Browser>;
     shared?: Partial<Shared>;
-    turnOn?: Case["turnOn"];
     switching?: HostMediaRow;
   } = {},
 ): Case {
   return {
     id,
     name,
-    turnOn: change.turnOn,
     switching: change.switching,
     device: {
       usb: { ...baseUsb, ...change.usb },
@@ -116,10 +113,6 @@ const cases: Case[] = [
     usb: factoryUsb,
     switching: "camera",
   }),
-  define("no-room", "After Turn on: no free USB endpoint", {
-    usb: { ...factoryUsb, microphone: true },
-    turnOn: "camera",
-  }),
   define("ready", "Not shared"),
   define("starting", "After Share: the browser opens the microphone and camera", {
     shared: { cameraStarting: true, microphoneStarting: true },
@@ -152,35 +145,6 @@ const cases: Case[] = [
     browser: { secure: false },
   }),
 ];
-
-const IN_ENDPOINTS = 7;
-const ALWAYS_USED = 2;
-const usesInEndpoint: (keyof UsbDeviceConfig)[] = [
-  "keyboard",
-  "absolute_mouse",
-  "relative_mouse",
-  "mass_storage",
-  "microphone",
-  "camera",
-];
-const canTurnOff: (keyof UsbDeviceConfig)[] = [
-  "mass_storage",
-  "relative_mouse",
-  "absolute_mouse",
-  "microphone",
-  "camera",
-];
-
-function checkUsbDevices(set: UsbDeviceConfig, keep: string[]) {
-  const used = ALWAYS_USED + usesInEndpoint.filter(d => set[d]).length;
-  if (used <= IN_ENDPOINTS) return { fits: true, fixes: [] };
-  return {
-    fits: false,
-    fixes: canTurnOff
-      .filter(d => set[d] && !keep.includes(d))
-      .map(d => [{ device: d, enabled: false }]),
-  };
-}
 
 const cameraState = (device: Device) => ({
   enabled: device.usb.camera,
@@ -255,9 +219,7 @@ const soundTrack = () => sound().getAudioTracks()[0];
 type Camera = ReturnType<typeof useHostMediaStore.getState>["camera"];
 const fakeCamera = () => ({ media: picture(), stats: cameraStats }) as unknown as Camera;
 
-function staticProps({ device, browser, shared, turnOn, switching }: Case): HostMediaViewProps {
-  const wanted = turnOn ? { ...device.usb, [turnOn]: true } : device.usb;
-  const check = checkUsbDevices(wanted, turnOn ? [turnOn] : []);
+function staticProps({ device, browser, shared, switching }: Case): HostMediaViewProps {
   const nothing = () => undefined;
   return {
     secure: browser.secure,
@@ -280,12 +242,7 @@ function staticProps({ device, browser, shared, turnOn, switching }: Case): Host
     microphoneError: shared.microphoneError,
     microphoneStarting: shared.microphoneStarting,
     switching: switching ?? null,
-    usb: {
-      busy: !!switching,
-      choice: check.fits ? null : { set: wanted, fixes: check.fixes },
-      choose: nothing,
-      dismiss: nothing,
-    },
+    usb: { busy: !!switching },
     onSecure: nothing,
     onSpeaker: nothing,
     onTurnOn: nothing,
@@ -336,16 +293,27 @@ const useLab = create<Lab>()(
   ),
 );
 
+class RpcError {
+  constructor(readonly error: { code: number; message: string; data: string }) {}
+}
+
+const mice = { absolute_mouse: false, relative_mouse: false };
+
 function mockDevice() {
   const lab = useLab.getState;
   const methods: Record<string, (params: never) => unknown> = {
     getUsbDevices: () => lab().device.usb,
     setUsbDevices: ({ devices }: { devices: UsbDeviceConfig }) => {
+      if (devices.absolute_mouse && devices.relative_mouse) {
+        return new RpcError({
+          code: -32602,
+          message: "Invalid params",
+          data: "the absolute mouse and the relative mouse cannot both be on",
+        });
+      }
       lab().setUsb(devices);
       return null;
     },
-    checkUsbDevices: ({ devices, keep }: { devices: UsbDeviceConfig; keep: string[] }) =>
-      checkUsbDevices(devices, keep),
     getAudioConfig: () => ({ enabled: lab().device.sound }),
     setAudioConfig: ({ params }: { params: { enabled: boolean } }) => {
       lab().setDevice({ sound: params.enabled });
@@ -371,9 +339,12 @@ function mockDevice() {
     send(data: string) {
       const request = JSON.parse(data) as { id: number; method: string; params: never };
       const method = methods[request.method];
-      const reply = method
-        ? { result: method(request.params) }
-        : { error: { code: -32601, message: "Method not found" } };
+      const result = method ? method(request.params) : undefined;
+      const reply = !method
+        ? { error: { code: -32601, message: "Method not found" } }
+        : result instanceof RpcError
+          ? { error: result.error }
+          : { result };
       setTimeout(() => {
         channel.dispatchEvent(
           new MessageEvent("message", {
@@ -503,7 +474,6 @@ const usbNames: [keyof UsbDeviceConfig, string][] = [
 
 function Controls() {
   const { device, browser, setDevice, setUsb, setBrowser } = useLab();
-  const used = ALWAYS_USED + usesInEndpoint.filter(d => device.usb[d]).length;
   return (
     <div className="w-[250px] shrink-0 space-y-4" data-testid="lab-controls">
       <Group title="Target computer">
@@ -518,13 +488,13 @@ function Controls() {
           onChange={targetMicrophone => setDevice({ targetMicrophone })}
         />
       </Group>
-      <Group title={`JetKVM USB devices (${used} of ${IN_ENDPOINTS} IN endpoints)`}>
+      <Group title="JetKVM USB devices">
         {usbNames.map(([key, label]) => (
           <Check
             key={key}
             label={label}
             checked={device.usb[key]}
-            onChange={on => setUsb({ [key]: on })}
+            onChange={on => setUsb(on && key in mice ? { ...mice, [key]: true } : { [key]: on })}
           />
         ))}
       </Group>
